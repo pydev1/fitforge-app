@@ -13,7 +13,7 @@ import {
   getWeekContext, applyProgression,
   isBandExercise, BAND_SWAPS,
 } from '../utils/progression';
-import { makeWorkoutExercise, getPlanForDate } from '../utils/workoutGenerator';
+import { makeWorkoutExercise, getPlanForDate, getTravelSwapOptions } from '../utils/workoutGenerator';
 import { getActiveTrip } from '../utils/recovery';
 import { getDumbbellLadder, isTwoDumbbell, snapToLoad, nextLoadUp, nextLoadDown } from '../utils/equipment';
 import { EXERCISES } from '../data/exerciseLibrary';
@@ -204,6 +204,8 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
   const { programWeek, mod, loadEase: restart } = getWeekContext(state, today);
   // Swaps point at dumbbell alternatives, which you won't have while travelling.
   const swaps = mod.isTravel ? {} : (state.swaps || {});
+  const activeTrip = getActiveTrip(state.trips, today);
+  const tripEquipment = activeTrip?.kit === 'band' ? ['resistance_band'] : [];
 
   // "Ramp" = the eased-in block right after a restart, until a full session has
   // been completed on/after the restart date. Keyed on completed workouts (not
@@ -337,8 +339,8 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
 
       {workout.postureWarmup?.length > 0 && (
         <PostureBlock
-          title="Posture Warm-Up"
-          subtitle="5 min · do this before you start"
+          title={mod.isTravel ? 'Warm-Up' : 'Posture Warm-Up'}
+          subtitle={mod.isTravel ? '5 min · gets sore legs and chest moving first' : '5 min · do this before you start'}
           icon="body"
           iconColor={colors.info}
           items={workout.postureWarmup}
@@ -394,6 +396,25 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
         const swapCandidate = BAND_SWAPS[orig.id];
         const swapCollision = swapCandidate && workout.exercises.some(e => e.id === swapCandidate);
         const swapToId = mod.isTravel || ex.swappedFrom || swapCollision ? null : swapCandidate;
+
+        // Swap choices. Travel: any bodyweight/band alternative for the planned
+        // move that isn't already in today's session. Normal: band → dumbbell.
+        let swapOptions = [];
+        let swapBackLabel = null;
+        let onSwap;
+        if (mod.isTravel) {
+          const plannedId = orig.swappedFrom || orig.id;
+          const others = workout.exercises.filter(e => e.id !== orig.id);
+          swapOptions = getTravelSwapOptions(plannedId, tripEquipment, others)
+            .filter(id => id !== orig.id)
+            .map(id => ({ id, label: EXERCISES[id]?.name }));
+          swapBackLabel = orig.swappedFrom ? orig.swappedFromName : null;
+          onSwap = (toId) => dispatch({ type: 'SET_TRAVEL_SWAP', payload: { from: plannedId, to: toId } });
+        } else {
+          if (swapToId) swapOptions = [{ id: swapToId, label: `${EXERCISES[swapToId]?.name} (dumbbells)` }];
+          swapBackLabel = ex.swappedFrom ? `${EXERCISES[ex.swappedFrom]?.name} (band)` : null;
+          onSwap = (toId) => dispatch({ type: 'SET_SWAP', payload: { from: orig.id, to: toId } });
+        }
         return (
           <ExerciseCard
             key={orig.id}
@@ -414,19 +435,18 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
             aiError={aiError}
             restart={restart}
             isBand={isBandExercise(ex.equipment)}
-            swapToId={swapToId}
-            swapToName={swapToId ? EXERCISES[swapToId]?.name : null}
+            swapOptions={swapOptions}
+            swapBackLabel={swapBackLabel}
             isSwapped={!!ex.swappedFrom}
-            swapBackName={ex.swappedFrom ? EXERCISES[ex.swappedFrom]?.name : null}
-            onSwap={(toId) => dispatch({ type: 'SET_SWAP', payload: { from: orig.id, to: toId } })}
+            onSwap={onSwap}
           />
         );
       })}
 
       {workout.postureCooldown?.length > 0 && (
         <PostureBlock
-          title="Posture Cooldown"
-          subtitle="5 min · finish every session with this"
+          title={mod.isTravel ? 'Cool-Down Stretches' : 'Posture Cooldown'}
+          subtitle={mod.isTravel ? '4 min · cuts next-day soreness' : '5 min · finish every session with this'}
           icon="leaf"
           iconColor={colors.success}
           items={workout.postureCooldown}
@@ -508,7 +528,7 @@ function SectionLabel({ text, icon, color }) {
 
 /* ─── Exercise Card ─────────────────────────────────────────────── */
 
-function ExerciseCard({ exercise, expanded, onToggle, accentColor, onInfo, isToday, setData, onSetDataChange, isDeload, isCompleted, onToggleComplete, onSetSaved, aiSuggestion, aiLoading, aiError, restart, isBand, swapToId, swapToName, isSwapped, swapBackName, onSwap }) {
+function ExerciseCard({ exercise, expanded, onToggle, accentColor, onInfo, isToday, setData, onSetDataChange, isDeload, isCompleted, onToggleComplete, onSetSaved, aiSuggestion, aiLoading, aiError, restart, isBand, swapOptions = [], swapBackLabel, isSwapped, onSwap }) {
   return (
     <TouchableOpacity style={[s.exCard, isCompleted && { opacity: 0.55 }]} onPress={onToggle} activeOpacity={0.8}>
       <View style={s.exCardTop}>
@@ -562,19 +582,37 @@ function ExerciseCard({ exercise, expanded, onToggle, accentColor, onInfo, isTod
             </View>
           )}
 
-          {/* Band ↔ dumbbell swap — bands can't be micro-loaded, so offer the
-              dumbbell version that hits the same muscles and loads in kg. */}
-          {(swapToId || isSwapped) && (
-            <TouchableOpacity
-              style={s.swapBtn}
-              onPress={e => { e.stopPropagation?.(); onSwap(isSwapped ? null : swapToId); }}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="swap-horizontal" size={15} color={colors.info} />
-              <Text style={s.swapBtnText}>
-                {isSwapped ? `Switch back to ${swapBackName} (band)` : `Swap to ${swapToName} (dumbbells)`}
-              </Text>
-            </TouchableOpacity>
+          {/* Swap: band → dumbbell at home; any bodyweight alternative while
+              travelling. Your choice is remembered for next time. */}
+          {(swapOptions.length > 0 || swapBackLabel) && (
+            <View style={s.swapBox}>
+              <View style={s.swapHead}>
+                <Ionicons name="swap-horizontal" size={15} color={colors.info} />
+                <Text style={s.swapHeadText}>Doesn't suit you? Swap it</Text>
+              </View>
+              <View style={s.swapChips}>
+                {swapOptions.map(opt => (
+                  <TouchableOpacity
+                    key={opt.id}
+                    style={s.swapChip}
+                    onPress={e => { e.stopPropagation?.(); onSwap(opt.id); }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={s.swapChipText}>{opt.label}</Text>
+                  </TouchableOpacity>
+                ))}
+                {swapBackLabel && (
+                  <TouchableOpacity
+                    style={[s.swapChip, s.swapChipBack]}
+                    onPress={e => { e.stopPropagation?.(); onSwap(null); }}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="arrow-undo" size={13} color={colors.textSec} />
+                    <Text style={[s.swapChipText, { color: colors.textSec }]}>Back to {swapBackLabel}</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
           )}
 
           {isToday && <SetLogger exercise={exercise} accentColor={accentColor} sets={setData} onSetsChange={onSetDataChange} isDeload={isDeload} onSetSaved={onSetSaved} aiSuggestion={aiSuggestion} aiLoading={aiLoading} aiError={aiError} restart={restart} isBand={isBand} />}
@@ -1388,6 +1426,17 @@ const s = themedStyles(() => ({
     borderWidth: 1, borderColor: colors.info + '40',
   },
   swapBtnText: { fontSize: 12, color: colors.info, fontWeight: '700' },
+  swapBox: { backgroundColor: colors.infoDim, borderRadius: 16, padding: 12, gap: 10 },
+  swapHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  swapHeadText: { fontSize: 13, color: colors.info, fontWeight: '700' },
+  swapChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  swapChip: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    backgroundColor: colors.card, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8,
+    borderWidth: 1, borderColor: colors.info + '55',
+  },
+  swapChipBack: { borderColor: colors.border },
+  swapChipText: { fontSize: 13, color: colors.info, fontWeight: '600' },
 
   progressionBanner: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
