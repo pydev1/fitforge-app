@@ -77,15 +77,33 @@ const FULL_SLOTS = [
 
 // travel = one full-body session repeated 2–3x a week while away. Ordered so a
 // bodyweight-only kit still covers squat, hinge, push, pull, lunge and core.
+// Six moves, no shoulder-only slot (pike push-ups load the lower back when
+// hamstrings are tight) — push-ups already cover the shoulders.
 const TRAVEL_SLOTS = [
   ['bodyweight_squat'],
   ['push_up', 'incline_push_up'],
   ['band_row', 'inverted_row'],
   ['reverse_lunge'],
   ['glute_bridge'],
-  ['pike_push_up', 'band_pull_apart', 'superman'],
   ['plank', 'dead_bug'],
 ];
+
+// Bodyweight (or band) alternatives for each travel exercise, gentlest first.
+// Keyed by the exercise the plan picked; the user's choice is remembered in
+// state.travelSwaps and applied every time the travel plan is built.
+export const TRAVEL_ALTERNATIVES = {
+  bodyweight_squat: ['wall_sit', 'reverse_lunge'],
+  push_up:          ['incline_push_up', 'knee_push_up', 'wall_slide'],
+  incline_push_up:  ['knee_push_up', 'push_up', 'wall_slide'],
+  band_row:         ['inverted_row', 'superman', 'band_pull_apart'],
+  inverted_row:     ['superman', 'band_row', 'band_pull_apart'],
+  reverse_lunge:    ['bodyweight_squat', 'wall_sit'],
+  glute_bridge:     ['bird_dog', 'superman'],
+  plank:            ['dead_bug', 'bird_dog', 'side_plank'],
+  dead_bug:         ['plank', 'bird_dog', 'side_plank'],
+};
+
+const TRAVEL_REST = '30s';
 
 // Training days for each travel frequency — spread out so there's always a
 // rest day between sessions.
@@ -115,6 +133,12 @@ function pickFromSlots(slots, equipment, fitnessLevel) {
 }
 
 function toWorkoutExercise(ex, primaryGoal) {
+  const out = toWorkoutExerciseBase(ex, primaryGoal);
+  // Holds (plank, wall sit…) are prescribed in seconds, not reps.
+  return ex.timed ? { ...out, reps: ex.timed } : out;
+}
+
+function toWorkoutExerciseBase(ex, primaryGoal) {
   const isStrength = primaryGoal === 'build_muscle';
   const isFatLoss = primaryGoal === 'lose_fat' || primaryGoal === 'endurance';
   let sets, reps, rest;
@@ -208,7 +232,7 @@ function buildWorkout(type, equipment, fitnessLevel, primaryGoal, jobType) {
       slots = TRAVEL_SLOTS;
       name = 'Travel Workout';
       focus = 'Full body · no gym needed';
-      warmupKey = 'full'; cooldownKey = 'full';
+      warmupKey = 'travel'; cooldownKey = 'travel';
       break;
     case 'full':
     default:
@@ -299,7 +323,8 @@ export function generateWorkoutPlan(userProfile) {
 
 // Plan used while travel mode is active. kit: 'bodyweight' | 'band' | 'gym'.
 // 'gym' keeps the normal plan — only the programme week pauses.
-export function generateTravelPlan(userProfile, trip) {
+// travelSwaps: { [plannedExerciseId]: chosenAlternativeId }.
+export function generateTravelPlan(userProfile, trip, travelSwaps = {}) {
   if (!trip || trip.kit === 'gym') return null;
   const equipment = trip.kit === 'band' ? ['resistance_band'] : [];
   const days = TRAVEL_DAYS[trip.daysPerWeek] || TRAVEL_DAYS[3];
@@ -308,12 +333,25 @@ export function generateTravelPlan(userProfile, trip) {
     goals = ['general_fitness'],
     jobType = 'desk',
   } = userProfile || {};
-  const workout = buildWorkout('travel', equipment, fitnessLevel, goals[0] || 'general_fitness', jobType);
-  // Keep sessions short: 3 sets max, and the shorter posture blocks.
-  workout.exercises = workout.exercises.map(ex => ({ ...ex, sets: Math.min(ex.sets, 3) }));
-  workout.duration = '20-30 min';
-  workout.postureWarmup = workout.postureWarmup.slice(0, 1);
-  workout.postureCooldown = workout.postureCooldown.slice(0, 1);
+  const primaryGoal = goals[0] || 'general_fitness';
+  const workout = buildWorkout('travel', equipment, fitnessLevel, primaryGoal, jobType);
+
+  // Two swaps can't both land on the same move (e.g. squat and lunge → wall sit).
+  const used = new Set(workout.exercises.map(e => e.id));
+  workout.exercises = workout.exercises.map(planned => {
+    const altId = travelSwaps?.[planned.id];
+    const allowed = altId && !used.has(altId)
+      && getTravelSwapOptions(planned.id, equipment).includes(altId);
+    if (!allowed) return travelise(planned);
+    used.delete(planned.id);
+    used.add(altId);
+    return { ...makeTravelExercise(altId, primaryGoal), swappedFrom: planned.id, swappedFromName: planned.name };
+  });
+  // The full warm-up and cool-down — both matter more, not less, when
+  // you're training on a hotel floor after a flight.
+  workout.postureWarmup = POSTURE_WARMUPS.travel;
+  workout.postureCooldown = POSTURE_COOLDOWNS.travel;
+  workout.duration = estimateTravelDuration(workout.exercises);
 
   const schedule = {};
   ALL_DAYS.forEach(d => { schedule[d] = days.includes(d) ? 'travel' : null; });
@@ -329,11 +367,39 @@ export function generateTravelPlan(userProfile, trip) {
   };
 }
 
+// Travel sessions: 3 sets max, 30s rest — short enough to fit around a trip.
+function travelise(ex) {
+  return { ...ex, sets: Math.min(ex.sets, 3), rest: TRAVEL_REST };
+}
+
+export function makeTravelExercise(exerciseId, primaryGoal = 'general_fitness') {
+  const ex = makeWorkoutExercise(exerciseId, primaryGoal);
+  return ex ? travelise(ex) : null;
+}
+
+// Alternatives you can swap a planned travel exercise for: must suit the kit
+// you packed and not already be in today's session.
+export function getTravelSwapOptions(plannedId, equipment, sessionExercises = []) {
+  const inSession = new Set(sessionExercises.map(e => e.id));
+  return (TRAVEL_ALTERNATIVES[plannedId] || []).filter(id => {
+    const ex = EXERCISES[id];
+    return ex && !inSession.has(id) && ex.equipment.every(e => equipment.includes(e));
+  });
+}
+
+// ~40s per working set + rest, plus 5 min warm-up and 4 min cool-down.
+function estimateTravelDuration(exercises) {
+  const sets = exercises.reduce((n, e) => n + (e.sets || 0), 0);
+  const restSec = parseInt(TRAVEL_REST, 10);
+  const mins = Math.round((sets * (40 + restSec)) / 60) + 9;
+  return `${mins - 3}-${mins + 2} min`;
+}
+
 // The plan that applies on a given date: the travel plan during a trip,
 // otherwise the user's normal plan.
 export function getPlanForDate(state, dateKey) {
   const trip = getActiveTrip(state.trips, dateKey);
-  if (trip) return generateTravelPlan(state.userProfile, trip) || withCurrentColors(state.generatedPlan);
+  if (trip) return generateTravelPlan(state.userProfile, trip, state.travelSwaps) || withCurrentColors(state.generatedPlan);
   return withCurrentColors(state.generatedPlan);
 }
 

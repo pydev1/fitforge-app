@@ -145,6 +145,7 @@ export const EXERCISES = {
   superman: {
     id: 'superman', name: 'Superman Hold', category: 'pull', subCategory: 'back',
     equipment: [], muscles: 'Lower Back, Glutes, Rear Delts', difficulty: 'beginner', isCompound: false,
+    timed: '20–30s hold',
     steps: [
       'Lie face down, arms extended overhead.',
       'Simultaneously lift arms, chest, and legs off the floor.',
@@ -360,6 +361,7 @@ export const EXERCISES = {
   plank: {
     id: 'plank', name: 'Plank Hold', category: 'core', subCategory: 'core',
     equipment: [], muscles: 'Core, Shoulders, Glutes', difficulty: 'beginner', isCompound: false,
+    timed: '30–45s',
     steps: [
       'Forearms on floor under shoulders, body in a straight line.',
       'Squeeze glutes and pull belly button toward spine.',
@@ -382,6 +384,7 @@ export const EXERCISES = {
   side_plank: {
     id: 'side_plank', name: 'Side Plank', category: 'core', subCategory: 'core',
     equipment: [], muscles: 'Obliques, Hip Abductors', difficulty: 'beginner', isCompound: false,
+    timed: '20–30s each side',
     steps: [
       'Side plank on forearm, elbow under shoulder, body in straight line.',
       'Lift hips off floor. Hold position, breathing steadily.',
@@ -415,6 +418,7 @@ export const EXERCISES = {
   hollow_hold: {
     id: 'hollow_hold', name: 'Hollow Body Hold', category: 'core', subCategory: 'core',
     equipment: [], muscles: 'Deep Core, Hip Flexors', difficulty: 'intermediate', isCompound: false,
+    timed: '20–30s',
     steps: [
       'Lie on back, press lower back into floor.',
       'Lift shoulders slightly and extend arms overhead. Raise legs to about 45°.',
@@ -433,6 +437,43 @@ export const EXERCISES = {
     ],
     mistakes: ['Lower back arching off floor', 'Bending knees to make it easier'],
     postureNote: null,
+  },
+
+  /* ── EXTRA BODYWEIGHT (travel swaps) ───────────────── */
+
+  knee_push_up: {
+    id: 'knee_push_up', name: 'Knee Push-Up', category: 'push', subCategory: 'chest',
+    equipment: [], muscles: 'Chest, Shoulders, Triceps', difficulty: 'beginner', isCompound: true,
+    steps: [
+      'Start on hands and knees, hands slightly wider than shoulders.',
+      'Walk hands forward until hips, back and head form a straight line from the knees.',
+      'Lower your chest toward the floor, then press back up. Keep your stomach tight.',
+    ],
+    mistakes: ['Hips sticking up', 'Only bending the arms halfway'],
+    postureNote: null,
+  },
+  wall_sit: {
+    id: 'wall_sit', name: 'Wall Sit', category: 'legs', subCategory: 'quads',
+    equipment: [], muscles: 'Quads, Glutes', difficulty: 'beginner', isCompound: false,
+    timed: '30–45s',
+    steps: [
+      'Stand with your back flat against a wall, feet about 50 cm in front of you.',
+      'Slide down until your thighs are close to parallel — go higher if your knees complain.',
+      'Hold, breathing steadily, with knees over ankles and weight in your heels.',
+    ],
+    mistakes: ['Knees drifting past toes', 'Pushing hands on thighs'],
+    postureNote: 'Easy on the lower back — a good squat swap on sore days.',
+  },
+  wall_slide: {
+    id: 'wall_slide', name: 'Wall Slide', category: 'push', subCategory: 'shoulders',
+    equipment: [], muscles: 'Shoulders, Upper Back', difficulty: 'beginner', isCompound: false,
+    steps: [
+      'Stand with your back, head and bottom against a wall, arms in a "W" against the wall.',
+      'Slide your arms up overhead slowly, keeping elbows and wrists touching the wall.',
+      'Slide back down to the "W" and squeeze your shoulder blades together.',
+    ],
+    mistakes: ['Lower back arching off the wall', 'Shrugging shoulders up to ears'],
+    postureNote: 'Shoulder work with no load on the lower back — the pike push-up alternative.',
   },
 };
 
@@ -454,6 +495,15 @@ export function filterByDifficulty(exercises, level) {
 
 // Posture warmup blocks shared across workouts
 export const POSTURE_WARMUPS = {
+  // Travel: a real 5-minute warm-up — no kit, warms the legs and chest that
+  // take the hardest hit in a bodyweight session.
+  travel: [
+    { id: 'tw_march', name: 'March or Jog on the Spot', reps: '60s', benefit: 'Raises heart rate and warms every muscle', icon: '🚶' },
+    { id: 'tw_arm_circles', name: 'Arm Circles', reps: '10 forward, 10 back', benefit: 'Warms shoulders and chest before push-ups', icon: '🔄' },
+    { id: 'tw_hip_circles', name: 'Hip Circles', reps: '8 each way', benefit: 'Loosens hips before squats and lunges', icon: '⭕' },
+    { id: 'tw_half_squat', name: 'Slow Half Squats', reps: '10 reps', benefit: 'Gently preloads the thighs and knees', icon: '🦵' },
+    { id: 'tw_cat_cow', name: 'Cat-Cow Stretch', reps: '8 slow reps', benefit: 'Mobilises the spine before you load it', icon: '🐱' },
+  ],
   push: [
     { id: 'pw_cat_cow', name: 'Cat-Cow Stretch', reps: '10 slow reps', benefit: 'Wakes up the spine before pressing', icon: '🐱' },
     { id: 'pw_thoracic', name: 'Thoracic Rotation', reps: '8 each side', benefit: 'Opens mid-back stiffness before pressing', icon: '🔄' },
@@ -477,6 +527,14 @@ export const POSTURE_WARMUPS = {
 };
 
 export const POSTURE_COOLDOWNS = {
+  // Travel: 4-minute stretch for the muscles a bodyweight session leaves sore.
+  travel: [
+    { id: 'tc_quad', name: 'Standing Quad Stretch', reps: '30s each leg', benefit: 'Front of the thigh — eases next-day soreness', icon: '🦵' },
+    { id: 'tc_hamstring', name: 'Hamstring Stretch', reps: '30s each leg', benefit: 'Back of the thigh — protects the lower back', icon: '🧘' },
+    { id: 'tc_chest', name: 'Doorway Chest Stretch', reps: '30s each side', benefit: 'Releases the chest after push-ups', icon: '🚪' },
+    { id: 'tc_hip', name: 'Hip Flexor Stretch', reps: '30s each side', benefit: 'Undoes sitting and lunging tightness', icon: '🧘' },
+    { id: 'tc_child', name: "Child's Pose", reps: '45s', benefit: 'Relaxes the lower back to finish', icon: '🙇' },
+  ],
   push: [
     { id: 'pc_chest', name: 'Doorway Chest Stretch', reps: '30s each side', benefit: 'Releases pec tightness from pressing', icon: '🚪' },
     { id: 'pc_chin_tuck', name: 'Chin Tucks', reps: '15 reps, hold 3s', benefit: 'Reset forward head posture', icon: '🤵' },

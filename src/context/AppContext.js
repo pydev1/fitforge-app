@@ -48,6 +48,9 @@ const defaultState = {
   // Travel mode: [{ start, end, kit, daysPerWeek }]. Days inside a trip pause
   // the programme week and swap in a short travel workout.
   trips: [],
+  // Travel-workout exercise choices: { [plannedId]: alternativeId }. Kept
+  // between trips so your preferred moves come back next time.
+  travelSwaps: {},
   isLoaded: false,
 };
 
@@ -195,6 +198,13 @@ function reducer(state, action) {
         .filter(t => !(t.start >= today))
         .map(t => (t.end >= today ? { ...t, end: yesterday } : t));
       return { ...state, trips };
+    }
+    case 'SET_TRAVEL_SWAP': {
+      // payload: { from, to }. to === null switches back to the planned move.
+      const travelSwaps = { ...(state.travelSwaps || {}) };
+      if (action.payload.to == null) delete travelSwaps[action.payload.from];
+      else travelSwaps[action.payload.from] = action.payload.to;
+      return { ...state, travelSwaps };
     }
     case 'SET_SWAP': {
       // payload: { from, to }. to === null removes the swap.

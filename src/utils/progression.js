@@ -156,6 +156,8 @@ export function getLoadEase(state, today = toLocalDateKey()) {
 
 export function applyProgression(exercise, mod) {
   const sets = Math.max(1, exercise.sets + mod.deltaSets);
+  // Timed holds ("30–45s") keep their time — rep deltas don't apply to seconds.
+  if (/\ds\b|sec/.test(String(exercise.reps || ''))) return { ...exercise, sets };
   const repsMatch = String(exercise.reps || '').match(/(\d+)(?:[–\-](\d+))?/);
   if (!repsMatch) return { ...exercise, sets };
   const lo    = parseInt(repsMatch[1]);
