@@ -85,7 +85,7 @@ export default function OnboardingScreen() {
   const [equipment, setEquipment] = useState([]);
   // Step 6
   const [daysPerWeek, setDaysPerWeek] = useState(4);
-  const [restDays, setRestDays] = useState(['Monday', 'Wednesday', 'Friday']);
+  const [restDays, setRestDays] = useState(['Wednesday', 'Friday', 'Sunday']);
   const [jobType, setJobType] = useState('desk');
 
   function toggleArray(arr, setArr, val) {

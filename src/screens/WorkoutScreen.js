@@ -15,8 +15,12 @@ import {
 } from '../utils/progression';
 import { makeWorkoutExercise, getPlanForDate, getTravelSwapOptions } from '../utils/workoutGenerator';
 import { getActiveTrip } from '../utils/recovery';
-import { getDumbbellLadder, isTwoDumbbell, snapToLoad, nextLoadUp, nextLoadDown } from '../utils/equipment';
+import { getDumbbellLadder, isTwoDumbbell, snapToLoad } from '../utils/equipment';
 import { EXERCISES } from '../data/exerciseLibrary';
+import {
+  parseRepRange, isTimed, sessionsFor, referenceSession, getRamp,
+  getNextSessionWeight, getRepPrediction, deriveFeedback, getBandRepSuggestion,
+} from '../utils/setLogic';
 import { getWorkoutSuggestions } from '../services/anthropicService';
 
 // Replace an exercise with its swapped-in alternative (if the user chose one).
@@ -203,7 +207,9 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
   // milder one applied when you come home from a trip.
   const { programWeek, mod, loadEase: restart } = getWeekContext(state, today);
   // Swaps point at dumbbell alternatives, which you won't have while travelling.
-  const swaps = mod.isTravel ? {} : (state.swaps || {});
+  // The travel workout applies its own swaps; a gym trip keeps your normal plan.
+  const travelWorkout = workout?.id === 'travel';
+  const swaps = travelWorkout ? {} : (state.swaps || {});
   const activeTrip = getActiveTrip(state.trips, today);
   const tripEquipment = activeTrip?.kit === 'band' ? ['resistance_band'] : [];
 
@@ -339,8 +345,8 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
 
       {workout.postureWarmup?.length > 0 && (
         <PostureBlock
-          title={mod.isTravel ? 'Warm-Up' : 'Posture Warm-Up'}
-          subtitle={mod.isTravel ? '5 min · gets sore legs and chest moving first' : '5 min · do this before you start'}
+          title={travelWorkout ? 'Warm-Up' : 'Posture Warm-Up'}
+          subtitle={travelWorkout ? '5 min · gets sore legs and chest moving first' : '5 min · do this before you start'}
           icon="body"
           iconColor={colors.info}
           items={workout.postureWarmup}
@@ -358,8 +364,8 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
           <View style={{ flex: 1 }}>
             <Text style={s.restartTitle}>{restart?.mode === 'travel' ? 'Welcome home' : 'Easing back in'}</Text>
             <Text style={s.restartSub}>
-              Loads set ~{Math.round((1 - (restart?.factor ?? 1)) * 100)}% lighter after {restart?.mode === 'travel' ? 'your trip' : `${restart?.weeksOff ?? 0} week${(restart?.weeksOff ?? 0) === 1 ? '' : 's'} off`}.
-              {' '}Hit these clean and they climb back fast.
+              Weights are eased for exercises you haven't done in a while{restart?.mode === 'travel' ? ' since your trip' : ''} —
+              {' '}they climb back to full over 3 sessions. Open an exercise to see its step.
             </Text>
           </View>
         </View>
@@ -395,14 +401,14 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
         // Offer the dumbbell swap unless its target is already in today's session.
         const swapCandidate = BAND_SWAPS[orig.id];
         const swapCollision = swapCandidate && workout.exercises.some(e => e.id === swapCandidate);
-        const swapToId = mod.isTravel || ex.swappedFrom || swapCollision ? null : swapCandidate;
+        const swapToId = travelWorkout || ex.swappedFrom || swapCollision ? null : swapCandidate;
 
         // Swap choices. Travel: any bodyweight/band alternative for the planned
         // move that isn't already in today's session. Normal: band → dumbbell.
         let swapOptions = [];
         let swapBackLabel = null;
         let onSwap;
-        if (mod.isTravel) {
+        if (travelWorkout) {
           const plannedId = orig.swappedFrom || orig.id;
           const others = workout.exercises.filter(e => e.id !== orig.id);
           swapOptions = getTravelSwapOptions(plannedId, tripEquipment, others)
@@ -445,8 +451,8 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
 
       {workout.postureCooldown?.length > 0 && (
         <PostureBlock
-          title={mod.isTravel ? 'Cool-Down Stretches' : 'Posture Cooldown'}
-          subtitle={mod.isTravel ? '4 min · cuts next-day soreness' : '5 min · finish every session with this'}
+          title={travelWorkout ? 'Cool-Down Stretches' : 'Posture Cooldown'}
+          subtitle={travelWorkout ? '4 min · cuts next-day soreness' : '5 min · finish every session with this'}
           icon="leaf"
           iconColor={colors.success}
           items={workout.postureCooldown}
@@ -888,136 +894,6 @@ const OUTCOME = themed(() => ({
   hard: { label: 'Tough',     color: colors.secondary, icon: 'arrow-down' },
 }));
 
-function parseRepRange(reps) {
-  const matches = String(reps || '').match(/\d+/g)?.map(Number) || [];
-  if (!matches.length) return { min: 0, max: Infinity };
-  return { min: matches[0], max: matches[1] || matches[0] };
-}
-
-// Predict achievable reps for a specific set from last session's actual count
-// for that same set, adjusted for today's load (~3% of load ≈ 1 rep). Reps
-// naturally descend with fatigue (e.g. 14/12/10), so targets follow that
-// shape instead of showing the flat top of the prescribed range for every set.
-function getRepPrediction(lastSession, setIdx, plannedWeight) {
-  if (!lastSession?.sets?.length) return null;
-  const sets = lastSession.sets;
-  const targetSetNum = setIdx + 1;
-  const same = sets.find(l => l.setNumber === targetSetNum);
-  const last = sets[sets.length - 1];
-  if (!last?.reps) return null;
-
-  let baseReps, refWeight;
-  if (same) {
-    baseReps = same.reps;
-    refWeight = same.weight;
-  } else {
-    // Today prescribes more sets than were actually logged last time (e.g.
-    // only 2 of 4 sets got done). Flatly repeating the last known set for
-    // every set beyond it would predict the SAME (or, on the AMRAP set, a
-    // "X+") target as the set before — fatigue never works that way. Extend
-    // the decline actually observed within that session instead.
-    const first = sets[0];
-    const span = last.setNumber - first.setNumber;
-    const perSetDecline = span > 0 ? (first.reps - last.reps) / span : 0;
-    const stepsBeyond = targetSetNum - last.setNumber;
-    baseReps = last.reps - perSetDecline * stepsBeyond;
-    refWeight = last.weight;
-  }
-  if (!baseReps) return null;
-
-  let adj = 0;
-  if (plannedWeight != null && refWeight > 0) {
-    adj = Math.round(((refWeight - plannedWeight) / refWeight) / 0.035);
-    adj = Math.max(-4, Math.min(4, adj)); // cap: load-change extrapolation is rough
-  }
-  return Math.max(1, Math.round(baseReps + adj));
-}
-
-// Objectively rate a set from reps alone — no "feel" guess required.
-// With history, each set is judged against its own fatigue-aware target;
-// beating the final (AMRAP) set's target by 2+ means the weight goes up.
-// Without history, fall back to the prescribed range: below min = hard,
-// AMRAP reaching the top of the range = easy.
-function deriveFeedback(repsStr, repsTarget, isAmrap, predicted) {
-  const done = parseInt(repsStr, 10);
-  if (!done) return 'good';
-  const { min, max } = parseRepRange(repsTarget);
-  if (predicted != null) {
-    // 1-rep grace: predictions extrapolate from load change, so a whisker
-    // under target is still "on target", not a miss. Falling below the
-    // exercise's own prescribed minimum is always "hard" too — mirrors the
-    // max-side backstop below, so a string of big weight jumps can't drag
-    // "predicted" low enough to mask a genuinely too-heavy set.
-    if (done < predicted - 1 || done < min) return 'hard';
-    // "Predicted" tracks last session's own reps, so after a big weight drop
-    // (e.g. a deload) it can ratchet up right alongside inflated rep counts
-    // and never get beaten — permanently stalling the weight. The exercise's
-    // own prescribed range is the backstop: clearing it on the AMRAP set is
-    // always "easy", no matter what the rolling prediction says.
-    if (isAmrap && (done >= predicted + 2 || (isFinite(max) && done >= max))) return 'easy';
-    return 'good';
-  }
-  if (done < min) return 'hard';
-  if (isAmrap && isFinite(max) && done >= max) return 'easy';
-  return 'good';
-}
-
-// Next-session starting weight. The progression decision is made once per exercise
-// from last session's final (max) set, then applied uniformly to every set so the
-// suggested loads stay consistent across the working sets.
-function getProgressionSuggestion(setLogs, exercise, setIdx, today, isDeload, restart) {
-  const past = setLogs
-    .filter(l => l.exerciseId === exercise.id && l.date !== today)
-    .sort((a, b) => b.date.localeCompare(a.date));
-  if (!past.length) return null;
-
-  const lastDate = past[0].date;
-  const lastSession = past
-    .filter(l => l.date === lastDate)
-    .sort((a, b) => a.setNumber - b.setNumber);
-
-  // Base weight always comes from the final (max) set — matching the decision
-  // below and the doc comment's promise of "applied uniformly to every set".
-  // Previously this looked up the same set NUMBER from last session instead,
-  // which silently diverged from that promise whenever weight varied across
-  // sets (e.g. a pyramid) or the set count changed between sessions.
-  const finalSet = lastSession[lastSession.length - 1];
-  const baseWeight = finalSet.weight;
-
-  // Snap every kg output to a load the user can actually build from their kit.
-  // Non-dumbbell moves (bodyweight) have no ladder, so they fall back to 0.5kg.
-  const ladder = getDumbbellLadder(exercise);
-  const snap = v => (ladder ? snapToLoad(v, ladder) : Math.round(v * 2) / 2);
-
-  // Restart easing: if this exercise hasn't been retrained since the restart,
-  // start from an eased load. Once it's logged again, this branch stops firing
-  // and normal progression climbs it back up from the new baseline.
-  if (restart && lastDate < restart.date) return snap(baseWeight * restart.factor);
-  if (isDeload) return snap(baseWeight * 0.6);
-
-  const anyHard = lastSession.some(l => l.feedback === 'hard');
-
-  // Bodyweight moves carry no external load, so there's nothing to step.
-  if (!ladder) return baseWeight;
-
-  // Progress by whole rungs of the real ladder, not an unloadable +2.5kg.
-  if (finalSet.feedback === 'easy' && !anyHard) return nextLoadUp(baseWeight, ladder);
-  if (anyHard) return nextLoadDown(baseWeight, ladder);
-  return snap(baseWeight);   // maintain — but make sure it's a loadable number
-}
-
-// Bands progress by reps, not kg — suggest a couple more reps than last time.
-function getBandRepSuggestion(setLogs, exercise, setIdx, today) {
-  const past = setLogs
-    .filter(l => l.exerciseId === exercise.id && l.date !== today)
-    .sort((a, b) => b.date.localeCompare(a.date));
-  if (!past.length) return null;
-  const lastDate = past[0].date;
-  const lastSession = past.filter(l => l.date === lastDate).sort((a, b) => a.setNumber - b.setNumber);
-  const sameSet = lastSession.find(l => l.setNumber === setIdx + 1) || lastSession[lastSession.length - 1];
-  return sameSet?.reps ? sameSet.reps + 2 : null;
-}
-
 function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetSaved, aiSuggestion, aiLoading, aiError, restart, isBand }) {
   const { state, dispatch } = useApp();
   const setLogs = state.progress.setLogs || [];
@@ -1025,18 +901,21 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
   const setsRef = React.useRef(sets);
   React.useEffect(() => { setsRef.current = sets; }, [sets]);
 
-  const lastSessionLogs = React.useMemo(() => {
-    const past = setLogs
-      .filter(l => l.exerciseId === exercise.id && l.date !== today)
-      .sort((a, b) => b.date.localeCompare(a.date));
-    if (!past.length) return null;
-    const lastDate = past[0].date;
-    return { date: lastDate, sets: past.filter(l => l.date === lastDate).sort((a, b) => a.setNumber - b.setNumber) };
-  }, [setLogs, exercise.id, today]);
+  // Your last WORKING session for this exercise (recovery-week sessions are
+  // skipped — they never set the baseline).
+  const lastSessionLogs = React.useMemo(
+    () => referenceSession(sessionsFor(setLogs, exercise.id, today)),
+    [setLogs, exercise.id, today],
+  );
 
-  // This exercise is in "easing back" mode if we haven't retrained it since the restart.
-  const restartActive = !!restart && !!lastSessionLogs && lastSessionLogs.date < restart.date;
-  const easePct = restart ? Math.round((1 - restart.factor) * 100) : 0;
+  // Comeback ramp (after a restart or a trip): eased → halfway → full weight.
+  const ramp = getRamp(setLogs, exercise, today, restart);
+  const repSession = ramp?.repReference || lastSessionLogs;
+  // A recovery week was logged after this session (shown so the date isn't confusing).
+  const lastIsRecovery = !!lastSessionLogs && sessionsFor(setLogs, exercise.id, today)[0]?.date !== lastSessionLogs.date;
+  const restartActive = !!ramp?.easing;
+  const easePct = ramp ? Math.round((1 - ramp.weight / ramp.preWeight) * 100) : 0;
+  const timed = isTimed(exercise.reps);
 
   // AI weight shown in the banner, snapped to a load the user can actually build.
   const bannerLadder = getDumbbellLadder(exercise);
@@ -1055,18 +934,22 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
   function handleSave(idx) {
     const set = sets[idx];
     const r = parseInt(set.reps, 10);
-    const requiresWeight = Array.isArray(exercise.equipment)
-      ? exercise.equipment.some(e => e === 'dumbbells' || e === 'barbell')
-      : /dumbbell|barbell/i.test(String(exercise.equipment || ''));
     const w = (set.weight === '' || set.weight == null) ? (requiresWeight ? NaN : 0) : parseFloat(set.weight);
     if ((requiresWeight && (isNaN(w) || w <= 0)) || w < 0 || isNaN(r) || r <= 0) {
       Alert.alert('Missing info', requiresWeight ? 'Enter weight and reps to log this set.' : 'Enter reps to log this set.');
       return;
     }
+    // Catch typos (an extra zero) before they skew every future suggestion.
+    if (w > 300 || r > (timed ? 600 : 100)) {
+      Alert.alert('Check that number', timed
+        ? 'Holds are logged in seconds — up to 600.'
+        : 'That looks like a typo — weight up to 300 kg and up to 100 reps per set.');
+      return;
+    }
     const isAmrap = idx === sets.length - 1;
     // Judge against the fatigue-aware per-set target at the weight actually
     // lifted — so a normal set-3 rep drop isn't misread as "hard".
-    const predicted = isBand ? null : getRepPrediction(lastSessionLogs, idx, w > 0 ? w : null);
+    const predicted = isBand ? null : getRepPrediction(repSession, idx, w > 0 ? w : null, { easing, repMin, repMax, timed });
     const feedback = deriveFeedback(set.reps, exercise.reps, isAmrap, predicted);
     const logKey = `${today}:${exercise.id}:${idx + 1}`;
     dispatch({
@@ -1079,11 +962,14 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
         weight: w,
         reps: r,
         feedback,
+        // Recovery-week sets never become the baseline for future weights.
+        ...(isDeload ? { deload: true } : {}),
       },
     });
     onSetsChange(sets.map((s, i) => i === idx ? { ...s, saved: true, feedback } : s));
     if (onSetSaved) {
-      const label = w === 0 ? `BW · ${r} reps` : `${w} kg · ${r} reps`;
+      const amount = timed ? `${r}s` : `${r} reps`;
+      const label = w === 0 ? `BW · ${amount}` : `${w} kg · ${amount}`;
       onSetSaved(`Set ${idx + 1} logged: ${label}`, () => {
         dispatch({ type: 'REMOVE_LOG_SET', payload: logKey });
         onSetsChange(setsRef.current.map((s, i) => i === idx ? { ...s, saved: false } : s));
@@ -1091,9 +977,14 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
     }
   }
 
+  // Bodyweight moves have no kg to enter — show a tag instead of a 0 kg box.
+  const requiresWeight = Array.isArray(exercise.equipment)
+    ? exercise.equipment.some(e => e === 'dumbbells' || e === 'barbell')
+    : /dumbbell|barbell/i.test(String(exercise.equipment || ''));
   const { min: repMin, max: repMax } = parseRepRange(exercise.reps);
   const repTop = isFinite(repMax) ? repMax : repMin;
   const lastSetIdx = sets.length - 1;
+  const easing = restartActive || isDeload;
   // Per-dumbbell convention: two-DB moves label the field kg/db so 11.75 means
   // one 11.75kg dumbbell in each hand.
   const twoDb = isTwoDumbbell(exercise);
@@ -1106,13 +997,15 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
       {/* Last session history */}
       {lastSessionLogs && (
         <View style={sl.lastSession}>
-          <Text style={sl.lastSessionTitle}>Last session · {lastSessionLogs.date}{twoDb ? ' · kg per dumbbell' : ''}</Text>
+          <Text style={sl.lastSessionTitle}>
+            {lastIsRecovery ? 'Last full session' : 'Last session'} · {lastSessionLogs.date}{twoDb ? ' · kg per dumbbell' : ''}
+          </Text>
           <View style={sl.lastSessionRows}>
             {lastSessionLogs.sets.map(log => (
               <View key={log.setNumber} style={sl.lastSessionRow}>
                 <Text style={sl.lastSessionSetNum}>Set {log.setNumber}</Text>
                 <Text style={sl.lastSessionVal}>
-                  {log.weight === 0 ? 'BW' : `${log.weight} kg`} × {log.reps} reps
+                  {log.weight === 0 ? 'BW' : `${log.weight} kg`} × {log.reps}{timed ? 's' : ' reps'}
                 </Text>
                 <Text style={sl.lastSessionFeel}>{FEEL_ICONS[log.feedback] ?? ''}</Text>
               </View>
@@ -1138,14 +1031,17 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
             {' '}Suggested weights eased ~40%. Keep it light and clean.
           </Text>
         </View>
-      ) : restartActive ? (
+      ) : ramp ? (
         <View style={sl.aiBanner}>
           <Ionicons name="refresh" size={13} color={colors.accentLight} />
           <Text style={sl.aiBannerText}>
             <Text style={sl.aiBannerStrong}>
-              {restart?.mode === 'travel' ? 'Back from your trip' : 'Back after a break'} — starting ~{easePct}% lighter.
+              {restart?.mode === 'travel' ? 'Back from your trip' : 'Back after a break'} · session {ramp.step} of {ramp.steps}
+              {ramp.easing ? ` — ~${easePct}% lighter.` : ' — back at full weight.'}
             </Text>
-            {' '}Build up from here; it comes back quickly.
+            {ramp.easing
+              ? ' Builds back up each session that goes well.'
+              : ' Same reps as before your break; normal progress from here.'}
           </Text>
         </View>
       ) : aiLoading ? (
@@ -1175,30 +1071,32 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
       <View style={sl.tableHeader}>
         <View style={sl.colNum} />
         <Text style={[sl.colWeight, sl.colLabel]}>WEIGHT</Text>
-        <Text style={[sl.colReps, sl.colLabel]}>REPS</Text>
+        <Text style={[sl.colReps, sl.colLabel]}>{timed ? 'SECS' : 'REPS'}</Text>
         <Text style={[sl.colFeel, sl.colLabel]}>RESULT</Text>
         <View style={sl.colSave} />
       </View>
 
       {sets.map((set, idx) => {
         // Bands never suggest kg — they progress on reps instead.
-        const ruleSuggestion = isBand ? null : getProgressionSuggestion(setLogs, exercise, idx, today, isDeload, restart);
+        const ruleSuggestion = isBand ? null : getNextSessionWeight(setLogs, exercise, today, isDeload, restart);
         // Deload and post-break easing are deterministic and must win: the AI only
         // sees your pre-break loads, so it would otherwise push weights back up and
         // contradict the "lighter" banner. AI only fills in during normal weeks.
         const rawSuggestion = isBand
           ? null
-          : (isDeload || restartActive)
+          : (isDeload || ramp)
           ? ruleSuggestion
           : (aiSuggestion?.weight != null ? aiSuggestion.weight : ruleSuggestion);
         // Snap to a loadable rung (rule values are already snapped; this catches AI).
         const rowLadder = getDumbbellLadder(exercise);
         const suggestion = rawSuggestion != null && rowLadder ? snapToLoad(rawSuggestion, rowLadder) : rawSuggestion;
         const bandRepSuggestion = isBand ? getBandRepSuggestion(setLogs, exercise, idx, today) : null;
-        const isAmrap = idx === lastSetIdx;
+        // No "go to max" while easing back in or on a recovery week — beating the
+        // target by 2+ on the last set still counts as easy and steps the weight up.
+        const isAmrap = !easing && idx === lastSetIdx;
         // Fatigue-aware rep target: last session's count for THIS set, adjusted
         // for today's load. Falls back to the range top when there's no history.
-        const predictedReps = isBand ? null : getRepPrediction(lastSessionLogs, idx, suggestion);
+        const predictedReps = isBand ? null : getRepPrediction(repSession, idx, suggestion, { easing, repMin, repMax, timed });
         const repsPlaceholder = bandRepSuggestion != null
           ? `${bandRepSuggestion}${isAmrap ? '+' : ''}`
           : predictedReps != null
@@ -1220,11 +1118,19 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
                   <Text style={sl.bandTagText}>Band</Text>
                 </View>
               </View>
+            ) : !requiresWeight ? (
+              <View style={[sl.colWeight, { alignItems: 'flex-start' }]}>
+                <View style={sl.bandTag}>
+                  <Ionicons name="body-outline" size={11} color={colors.info} />
+                  <Text style={sl.bandTagText}>Bodyweight</Text>
+                </View>
+              </View>
             ) : set.saved ? (
               <Text style={[sl.colWeight, sl.savedVal]}>{parseFloat(set.weight) === 0 ? 'BW' : `${set.weight}kg`}</Text>
             ) : (
               <View style={[sl.colWeight, { flexDirection: 'row', alignItems: 'center', gap: 3 }]}>
                 <TextInput
+                  testID={`set-weight-${idx}`}
                   style={sl.inputBox}
                   value={set.weight}
                   onChangeText={v => setField(idx, 'weight', v)}
@@ -1241,6 +1147,7 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
               <Text style={[sl.colReps, sl.savedVal]}>{set.reps}</Text>
             ) : (
               <TextInput
+                testID={`set-reps-${idx}`}
                 style={[sl.inputBox, sl.colReps]}
                 value={set.reps}
                 onChangeText={v => setField(idx, 'reps', v)}
@@ -1268,6 +1175,8 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
 
             {/* Save / Edit */}
             <TouchableOpacity
+              testID={`set-save-${idx}`}
+              accessibilityLabel={set.saved ? `Edit set ${idx + 1}` : `Save set ${idx + 1}`}
               style={[sl.colSave, sl.saveBtn, set.saved ? sl.editBtnSaved : { backgroundColor: accentColor }]}
               onPress={() => set.saved ? handleUnlock(idx) : handleSave(idx)}
             >
@@ -1289,6 +1198,12 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
             No weight to log here — <Text style={sl.helpStrong}>bands progress on reps</Text>. Beat last session's
             count with clean, controlled reps. Once the last set feels easy at the top of the range, step up to a
             thicker band — or use <Text style={sl.helpStrong}>Swap to dumbbells</Text> above to load it in kg instead.
+          </Text>
+        ) : easing ? (
+          <Text style={sl.helpText}>
+            <Text style={sl.helpStrong}>Easy does it.</Text> Lighter weight, steady reps — stop each set
+            with 2–3 reps still in the tank. If the last set feels easy and you beat its target by 2+, the
+            weight steps up next time.
           </Text>
         ) : (
           <Text style={sl.helpText}>

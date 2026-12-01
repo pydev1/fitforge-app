@@ -9,6 +9,7 @@ import { colors } from '../theme/colors';
 import { themedStyles } from '../theme/themed';
 import { fonts } from '../theme/fonts';
 import { BUILD_NUMBER, BUILD_DATE, GIT_HASH } from '../constants/buildInfo';
+import { scheduleDailyReminder, cancelReminder } from '../services/notificationService';
 import { toLocalDateKey, fromLocalDateKey, daysBetweenLocalDateKeys } from '../utils/date';
 import {
   TRIP_KITS, addDays, getActiveTrip, getCurrentOrUpcomingTrip, getActiveDeload, deloadEndDate,
@@ -69,7 +70,7 @@ export default function SettingsScreen({ navigation }) {
   const [goals, setGoals] = useState(p.goals || []);
   const [equipment, setEquipment] = useState(p.equipment || []);
   const [daysPerWeek, setDaysPerWeek] = useState(p.workoutDaysPerWeek || 4);
-  const [restDays, setRestDays] = useState(p.restDays || ['Monday', 'Wednesday', 'Friday']);
+  const [restDays, setRestDays] = useState(p.restDays || ['Wednesday', 'Friday', 'Sunday']);
   const [jobType, setJobType] = useState(p.jobType || 'desk');
 
   function toggleArr(arr, setArr, val) {
@@ -81,10 +82,10 @@ export default function SettingsScreen({ navigation }) {
       ...p,
       name: name.trim() || p.name,
       gender,
-      age: parseInt(age) || p.age,
+      age: parseInt(age, 10) || p.age,
       height: parseFloat(height) || p.height,
       weight: parseFloat(weight) || p.weight,
-      waist: waist ? parseFloat(waist) : p.waist,
+      waist: waist ? (parseFloat(waist) || p.waist) : p.waist,
       bodyType,
       fitnessLevel,
       goals,
@@ -107,15 +108,54 @@ export default function SettingsScreen({ navigation }) {
     return true;
   }
 
-  function save() {
-    if (!validateSchedule()) return;
+  // Same ranges as onboarding — reject typos instead of saving -5 kg or NaN.
+  function validateNumbers() {
+    const checks = [
+      [age, v => Number.isInteger(+v) && +v > 5 && +v < 120, 'Age must be a whole number between 6 and 119.'],
+      [height, v => +v > 50 && +v < 300, 'Height must be between 50 and 300 cm.'],
+      [weight, v => +v > 20 && +v < 500, 'Weight must be between 20 and 500 kg.'],
+      [waist, v => +v >= 40 && +v <= 200, 'Waist must be between 40 and 200 cm.'],
+    ];
+    for (const [raw, ok, msg] of checks) {
+      const str = String(raw ?? '').trim();
+      if (str === '') continue; // blank keeps the saved value
+      if (!/^\d+(\.\d+)?$/.test(str) || !ok(str)) {
+        Alert.alert('Check your details', msg);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function save() {
+    if (!validateSchedule() || !validateNumbers()) return;
     dispatch({ type: 'SET_REMINDER', payload: { enabled: reminderEnabled, hour: reminderHour } });
     dispatch({ type: 'SET_API_KEY', payload: apiKey.trim() });
     const updatedProfile = buildProfile();
-    dispatch({ type: 'UPDATE_PROFILE', payload: updatedProfile });
-    Alert.alert('Saved!', 'Your profile has been updated.', [
-      { text: 'OK', onPress: () => navigation.goBack() },
-    ]);
+    // Anything that shapes the workouts rebuilds the plan straight away — no
+    // separate "Regenerate" tap needed. Logs and history are untouched.
+    const planKeys = ['fitnessLevel', 'goals', 'equipment', 'workoutDaysPerWeek', 'restDays', 'jobType'];
+    const planChanged = planKeys.some(k => JSON.stringify(updatedProfile[k]) !== JSON.stringify(p[k]));
+    dispatch({ type: planChanged ? 'UPDATE_PROFILE_AND_PLAN' : 'UPDATE_PROFILE', payload: updatedProfile });
+
+    let reminderNote = '';
+    try {
+      if (reminderEnabled) {
+        const ok = await scheduleDailyReminder(reminderHour, 0, updatedProfile.name);
+        reminderNote = ok
+          ? `\n\nDaily reminder set for ${formatHour(reminderHour)}.`
+          : '\n\nReminder not set — allow notifications for FitForge in your phone settings.';
+      } else {
+        await cancelReminder();
+      }
+    } catch {
+      reminderNote = '\n\nThe reminder could not be scheduled on this device.';
+    }
+    Alert.alert(
+      'Saved!',
+      `${planChanged ? 'Your profile and workout plan have been updated.' : 'Your profile has been updated.'}${reminderNote}`,
+      [{ text: 'OK', onPress: () => navigation.goBack() }],
+    );
   }
 
   function regeneratePlan() {

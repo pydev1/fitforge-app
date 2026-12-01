@@ -15,7 +15,8 @@ export async function getWorkoutSuggestions(exercises, setLogs, userProfile, api
   const historyBlock = exercises.map(ex => {
     const byDate = {};
     logs
-      .filter(l => l.exerciseId === ex.id)
+      // Recovery-week sets are deliberately light — never a baseline.
+      .filter(l => l.exerciseId === ex.id && !l.deload)
       .forEach(l => { (byDate[l.date] = byDate[l.date] || []).push(l); });
 
     const sessions = Object.keys(byDate)

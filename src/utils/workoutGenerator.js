@@ -407,7 +407,7 @@ export function getPlanForDate(state, dateKey) {
 // current palette so a redesign doesn't need a "Regenerate plan" tap.
 const repainted = new WeakMap();
 function withCurrentColors(plan) {
-  if (!plan?.workouts) return plan;
+  if (!plan?.workouts) return plan ?? null;
   if (repainted.has(plan)) return repainted.get(plan);
   const workouts = {};
   Object.entries(plan.workouts).forEach(([id, w]) => {

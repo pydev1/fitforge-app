@@ -1,7 +1,6 @@
 import { daysBetweenLocalDateKeys, toLocalDateKey } from './date';
-import { getDumbbellLadder, snapToLoad, nextLoadUp, nextLoadDown } from './equipment';
 import {
-  pausedDaysBetween, getActiveDeload, getActiveTrip, getLastFinishedTrip, addDays,
+  pausedDaysBetween, getActiveDeload, getActiveTrip, addDays,
 } from './recovery';
 
 // 12-week periodised programme — 3 phases of 4 weeks, last week of each is a deload.
@@ -143,9 +142,19 @@ export function getWeekContext(state, today = toLocalDateKey()) {
 // programme week. Whichever happened most recently wins.
 export function getLoadEase(state, today = toLocalDateKey()) {
   const restart = state.restart || null;
-  const trip = getLastFinishedTrip(state.trips, today);
-  if (!trip || trip.kit === 'gym') return restart;
+  // The most recent finished trip long enough to matter: a week or more away
+  // without your usual kit. Gym trips and short breaks (incl. a weekend away
+  // in the middle of a comeback) don't add or cancel an ease.
+  const trip = (state.trips || [])
+    .filter(t => t.end < today && t.kit !== 'gym'
+      && daysBetweenLocalDateKeys(t.start, addDays(t.end, 1)) >= 7)
+    .sort((a, b) => b.end.localeCompare(a.end))[0];
+  if (!trip) return restart;
   const returnDate = addDays(trip.end, 1);
+  // A comeback restart chosen during or after the trip is the user's explicit
+  // choice. A new-cycle restart (factor 1) eases nothing, so it doesn't count.
+  const easingRestart = restart && restart.mode !== 'cycle' && (restart.factor ?? 1) < 1;
+  if (easingRestart && restart.date >= trip.start) return restart;
   if (restart && restart.date >= returnDate) return restart;
   const tripDays = daysBetweenLocalDateKeys(trip.start, returnDate);
   const weeksOff = Math.max(1, Math.floor(tripDays / 7));
@@ -166,35 +175,4 @@ export function applyProgression(exercise, mod) {
   const newHi = hi ? Math.max(newLo, hi + mod.deltaReps) : null;
   const reps  = newHi ? `${newLo}–${newHi}` : String(newLo);
   return { ...exercise, sets, reps };
-}
-
-// Next-session starting weight ─────────────────────────────────────────────────
-// Shared by WorkoutScreen (live session) and HomeScreen prep card (read-only preview).
-// Returns null when there is no history yet.
-export function getNextSessionWeight(setLogs, exercise, today, isDeload, restart) {
-  const past = (setLogs || [])
-    .filter(l => l.exerciseId === exercise.id && l.date !== (today || ''))
-    .sort((a, b) => b.date.localeCompare(a.date));
-  if (!past.length) return null;
-
-  const lastDate    = past[0].date;
-  const lastSession = past
-    .filter(l => l.date === lastDate)
-    .sort((a, b) => a.setNumber - b.setNumber);
-  const finalSet = lastSession[lastSession.length - 1];
-  if (!finalSet) return null;
-
-  const baseWeight = finalSet.weight;
-  const ladder     = getDumbbellLadder(exercise);
-  const snap       = v => (ladder ? snapToLoad(v, ladder) : Math.round(v * 2) / 2);
-
-  // Cycle restart (factor=1.0) or detraining restart (factor<1.0)
-  if (restart && lastDate < restart.date) return snap(baseWeight * restart.factor);
-  if (isDeload) return snap(baseWeight * 0.6);
-  if (!ladder) return baseWeight; // bodyweight — no external load to step
-
-  const anyHard = lastSession.some(l => l.feedback === 'hard');
-  if (finalSet.feedback === 'easy' && !anyHard) return nextLoadUp(baseWeight, ladder);
-  if (anyHard) return nextLoadDown(baseWeight, ladder);
-  return snap(baseWeight);
 }

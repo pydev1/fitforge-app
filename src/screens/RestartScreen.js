@@ -10,11 +10,15 @@ import { fonts } from '../theme/fonts';
 import { toLocalDateKey, fromLocalDateKey, daysBetweenLocalDateKeys } from '../utils/date';
 import { weeksAway, detrainingFactor, RESTART_MODES } from '../utils/progression';
 
-function lastActivityDate(progress) {
+// Last time you trained with your normal plan — travel-mode sessions don't
+// count, so a hotel-room workout doesn't hide how long the weights sat idle.
+function lastActivityDate(progress, trips) {
+  // Gym-access trips keep the normal plan, so those sessions DO count.
+  const inTrip = d => (trips || []).some(t => t.kit !== 'gym' && t.start <= d && d <= t.end);
   const dates = [
     ...(progress.completedWorkouts || []).map(w => w.date),
     ...(progress.setLogs || []).map(l => l.date),
-  ].filter(Boolean).sort();
+  ].filter(d => d && !inTrip(d)).sort();
   return dates.length ? dates[dates.length - 1] : null;
 }
 
@@ -33,7 +37,7 @@ export default function RestartScreen({ navigation }) {
   const [mode, setMode] = useState('auto');
 
   const today = toLocalDateKey();
-  const lastDate = lastActivityDate(progress);
+  const lastDate = lastActivityDate(progress, state.trips);
   const daysOff = lastDate ? daysBetweenLocalDateKeys(lastDate, today) : null;
   const weeksOff = lastDate ? weeksAway(lastDate, today) : 0;
   const factor = detrainingFactor(weeksOff, mode);
@@ -41,9 +45,8 @@ export default function RestartScreen({ navigation }) {
   const name = userProfile?.name || 'athlete';
 
   // Illustrative ramp: first session eased, climbing back to previous over ~4 sessions.
-  const rampBars = Array.from({ length: 4 }, (_, i) =>
-    Math.round((factor + (1 - factor) * (i / 3)) * 100)
-  );
+  // Same 3-step ramp the workout uses: eased → halfway → full weight.
+  const rampBars = [factor, (factor + 1) / 2, 1].map(f => Math.round(f * 100));
 
   const lastPretty = lastDate
     ? fromLocalDateKey(lastDate).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -101,7 +104,7 @@ export default function RestartScreen({ navigation }) {
         <View style={s.card}>
           <Text style={s.cardTitle}>Your ramp back</Text>
           <Text style={s.cardCaption}>
-            Starting ~{easePct}% lighter, building to your previous loads over the first few sessions.
+            Starting up to ~{easePct}% lighter, back to your previous loads by session 3. Exercises you trained recently aren't eased.
           </Text>
           <View style={s.chart}>
             {rampBars.map((pct, i) => (
@@ -110,7 +113,7 @@ export default function RestartScreen({ navigation }) {
                   <View style={[s.chartFill, { height: `${pct}%`, backgroundColor: i === 0 ? colors.accent : colors.info }]} />
                 </View>
                 <Text style={s.chartPct}>{pct}%</Text>
-                <Text style={s.chartLabel}>{i === 0 ? 'Now' : `S${i + 1}`}</Text>
+                <Text style={s.chartLabel}>{`Session ${i + 1}`}</Text>
               </View>
             ))}
           </View>
