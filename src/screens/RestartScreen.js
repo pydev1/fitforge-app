@@ -10,11 +10,14 @@ import { fonts } from '../theme/fonts';
 import { toLocalDateKey, fromLocalDateKey, daysBetweenLocalDateKeys } from '../utils/date';
 import { weeksAway, detrainingFactor, RESTART_MODES } from '../utils/progression';
 
-function lastActivityDate(progress) {
+// Last time you trained with your normal plan — travel-mode sessions don't
+// count, so a hotel-room workout doesn't hide how long the weights sat idle.
+function lastActivityDate(progress, trips) {
+  const inTrip = d => (trips || []).some(t => t.start <= d && d <= t.end);
   const dates = [
     ...(progress.completedWorkouts || []).map(w => w.date),
     ...(progress.setLogs || []).map(l => l.date),
-  ].filter(Boolean).sort();
+  ].filter(d => d && !inTrip(d)).sort();
   return dates.length ? dates[dates.length - 1] : null;
 }
 
@@ -33,7 +36,7 @@ export default function RestartScreen({ navigation }) {
   const [mode, setMode] = useState('auto');
 
   const today = toLocalDateKey();
-  const lastDate = lastActivityDate(progress);
+  const lastDate = lastActivityDate(progress, state.trips);
   const daysOff = lastDate ? daysBetweenLocalDateKeys(lastDate, today) : null;
   const weeksOff = lastDate ? weeksAway(lastDate, today) : 0;
   const factor = detrainingFactor(weeksOff, mode);

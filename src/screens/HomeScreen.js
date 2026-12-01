@@ -11,7 +11,7 @@ import { fonts } from '../theme/fonts';
 import { toLocalDateKey, fromLocalDateKey, daysBetweenLocalDateKeys } from '../utils/date';
 import {
   RESTART_GAP_DAYS, getWeekContext,
-  applyProgression, isBandExercise, getNextSessionWeight,
+  applyProgression, isBandExercise,
 } from '../utils/progression';
 import { isTwoDumbbell, getDumbbellLadder, snapToLoad } from '../utils/equipment';
 import { makeWorkoutExercise, getPlanForDate } from '../utils/workoutGenerator';
@@ -21,6 +21,7 @@ import {
 } from '../utils/recovery';
 import { getWorkoutSuggestions } from '../services/anthropicService';
 import ActivityRings from '../components/ActivityRings';
+import { getNextSessionWeight, getRamp } from '../utils/setLogic';
 
 function getLastActivityDate(progress) {
   const dates = [
@@ -621,7 +622,7 @@ function NextSessionPrepCard({ nextWorkout, setLogs, completedWorkouts, swaps: s
   const { workout, daysUntil, dayName, dateKey } = nextWorkout;
   // Judge the week as it will be on the day of that session (trip, deload…).
   const { mod, loadEase: restart } = getWeekContext(state, dateKey || today);
-  const swaps = mod.isTravel ? {} : savedSwaps;
+  const swaps = workout?.id === 'travel' ? {} : savedSwaps;
 
   // "Ramp" mirrors WorkoutScreen's gate: during a post-restart easing block,
   // deterministic eased loads are enforced and the AI is skipped entirely.
@@ -670,15 +671,11 @@ function NextSessionPrepCard({ nextWorkout, setLogs, completedWorkouts, swaps: s
     const twoDb = isTwoDumbbell(ex);
     const ladder = getDumbbellLadder(ex);
     const hasDumbbell = !!ladder;
-    const ruleWeight = isBand ? null : getNextSessionWeight(setLogs, ex, today, mod.isDeload, restart);
+    const ruleWeight = isBand ? null : getNextSessionWeight(setLogs, ex, dateKey || today, mod.isDeload, restart);
 
-    // Same exercise-level restart-easing check WorkoutScreen makes (has this
-    // specific exercise been retrained since the restart date yet?), so the
-    // AI-vs-rule precedence matches exactly, not just the deload/ramp gate.
-    const lastLog = setLogs
-      .filter(l => l.exerciseId === ex.id)
-      .sort((a, b) => b.date.localeCompare(a.date))[0];
-    const restartActiveForEx = !!restart && !!lastLog && lastLog.date < restart.date;
+    // Same per-exercise comeback-ramp check WorkoutScreen makes, so the
+    // AI-vs-rule precedence matches exactly.
+    const restartActiveForEx = !!getRamp(setLogs, ex, dateKey || today, restart);
 
     const aiWeight = aiSuggestions[ex.id]?.weight;
     const rawWeight = isBand ? null

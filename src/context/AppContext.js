@@ -7,7 +7,7 @@ import { addDays, DELOAD_LENGTH_DAYS } from '../utils/recovery';
 const AppContext = createContext(null);
 const STORAGE_KEY = '@fitforge_v3';
 
-const defaultState = {
+export const defaultState = {
   apiKey: '',
   isOnboarded: false,
   // 'system' follows the phone's light/dark setting; or force 'light' / 'dark'.
@@ -54,7 +54,7 @@ const defaultState = {
   isLoaded: false,
 };
 
-function reducer(state, action) {
+export function reducer(state, action) {
   switch (action.type) {
     case 'HYDRATE':
       return { ...state, ...action.payload, isLoaded: true };
