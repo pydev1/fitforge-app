@@ -898,7 +898,10 @@ function parseRepRange(reps) {
 // for that same set, adjusted for today's load (~3% of load ≈ 1 rep). Reps
 // naturally descend with fatigue (e.g. 14/12/10), so targets follow that
 // shape instead of showing the flat top of the prescribed range for every set.
-function getRepPrediction(lastSession, setIdx, plannedWeight) {
+// easing: a post-break restart or a recovery week. The lighter load is there to
+// make the session EASIER, so don't convert it into extra reps — keep last
+// time's count, never above the top of the exercise's range (repMax).
+function getRepPrediction(lastSession, setIdx, plannedWeight, { easing = false, repMax = Infinity } = {}) {
   if (!lastSession?.sets?.length) return null;
   const sets = lastSession.sets;
   const targetSetNum = setIdx + 1;
@@ -924,6 +927,10 @@ function getRepPrediction(lastSession, setIdx, plannedWeight) {
     refWeight = last.weight;
   }
   if (!baseReps) return null;
+
+  if (easing) {
+    return Math.max(1, Math.min(Math.round(baseReps), isFinite(repMax) ? repMax : Infinity));
+  }
 
   let adj = 0;
   if (plannedWeight != null && refWeight > 0) {
@@ -1066,7 +1073,7 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
     const isAmrap = idx === sets.length - 1;
     // Judge against the fatigue-aware per-set target at the weight actually
     // lifted — so a normal set-3 rep drop isn't misread as "hard".
-    const predicted = isBand ? null : getRepPrediction(lastSessionLogs, idx, w > 0 ? w : null);
+    const predicted = isBand ? null : getRepPrediction(lastSessionLogs, idx, w > 0 ? w : null, { easing, repMax });
     const feedback = deriveFeedback(set.reps, exercise.reps, isAmrap, predicted);
     const logKey = `${today}:${exercise.id}:${idx + 1}`;
     dispatch({
@@ -1094,6 +1101,7 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
   const { min: repMin, max: repMax } = parseRepRange(exercise.reps);
   const repTop = isFinite(repMax) ? repMax : repMin;
   const lastSetIdx = sets.length - 1;
+  const easing = restartActive || isDeload;
   // Per-dumbbell convention: two-DB moves label the field kg/db so 11.75 means
   // one 11.75kg dumbbell in each hand.
   const twoDb = isTwoDumbbell(exercise);
@@ -1195,10 +1203,12 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
         const rowLadder = getDumbbellLadder(exercise);
         const suggestion = rawSuggestion != null && rowLadder ? snapToLoad(rawSuggestion, rowLadder) : rawSuggestion;
         const bandRepSuggestion = isBand ? getBandRepSuggestion(setLogs, exercise, idx, today) : null;
-        const isAmrap = idx === lastSetIdx;
+        // No "go to max" while easing back in or on a recovery week — beating the
+        // target by 2+ on the last set still counts as easy and steps the weight up.
+        const isAmrap = !easing && idx === lastSetIdx;
         // Fatigue-aware rep target: last session's count for THIS set, adjusted
         // for today's load. Falls back to the range top when there's no history.
-        const predictedReps = isBand ? null : getRepPrediction(lastSessionLogs, idx, suggestion);
+        const predictedReps = isBand ? null : getRepPrediction(lastSessionLogs, idx, suggestion, { easing, repMax });
         const repsPlaceholder = bandRepSuggestion != null
           ? `${bandRepSuggestion}${isAmrap ? '+' : ''}`
           : predictedReps != null
@@ -1289,6 +1299,12 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
             No weight to log here — <Text style={sl.helpStrong}>bands progress on reps</Text>. Beat last session's
             count with clean, controlled reps. Once the last set feels easy at the top of the range, step up to a
             thicker band — or use <Text style={sl.helpStrong}>Swap to dumbbells</Text> above to load it in kg instead.
+          </Text>
+        ) : easing ? (
+          <Text style={sl.helpText}>
+            <Text style={sl.helpStrong}>Easy does it.</Text> Lighter weight, same reps as last time — stop each set
+            with 2–3 reps still in the tank. If the last set feels easy and you beat its target by 2+, the
+            weight steps up next time.
           </Text>
         ) : (
           <Text style={sl.helpText}>
