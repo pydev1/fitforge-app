@@ -1,6 +1,6 @@
 import { daysBetweenLocalDateKeys, toLocalDateKey } from './date';
 import {
-  pausedDaysBetween, getActiveDeload, getActiveTrip, getLastFinishedTrip, addDays,
+  pausedDaysBetween, getActiveDeload, getActiveTrip, addDays,
 } from './recovery';
 
 // 12-week periodised programme — 3 phases of 4 weeks, last week of each is a deload.
@@ -142,14 +142,21 @@ export function getWeekContext(state, today = toLocalDateKey()) {
 // programme week. Whichever happened most recently wins.
 export function getLoadEase(state, today = toLocalDateKey()) {
   const restart = state.restart || null;
-  const trip = getLastFinishedTrip(state.trips, today);
-  if (!trip || trip.kit === 'gym') return restart;
+  // The most recent finished trip long enough to matter: a week or more away
+  // without your usual kit. Gym trips and short breaks (incl. a weekend away
+  // in the middle of a comeback) don't add or cancel an ease.
+  const trip = (state.trips || [])
+    .filter(t => t.end < today && t.kit !== 'gym'
+      && daysBetweenLocalDateKeys(t.start, addDays(t.end, 1)) >= 7)
+    .sort((a, b) => b.end.localeCompare(a.end))[0];
+  if (!trip) return restart;
   const returnDate = addDays(trip.end, 1);
-  // A restart chosen during or after the trip is the user's explicit choice.
-  if (restart && restart.date >= trip.start) return restart;
+  // A comeback restart chosen during or after the trip is the user's explicit
+  // choice. A new-cycle restart (factor 1) eases nothing, so it doesn't count.
+  const easingRestart = restart && restart.mode !== 'cycle' && (restart.factor ?? 1) < 1;
+  if (easingRestart && restart.date >= trip.start) return restart;
+  if (restart && restart.date >= returnDate) return restart;
   const tripDays = daysBetweenLocalDateKeys(trip.start, returnDate);
-  // A few days away (or a trip ended early) isn't long enough to lose anything.
-  if (tripDays < 7) return restart;
   const weeksOff = Math.max(1, Math.floor(tripDays / 7));
   // Bodyweight training while away holds onto most of it, so cap the ease at 15%.
   const factor = Math.max(0.85, detrainingFactor(weeksOff, 'auto'));

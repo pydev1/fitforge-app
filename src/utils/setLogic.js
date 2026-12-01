@@ -70,7 +70,9 @@ export function getRamp(setLogs, exercise, today, ease) {
   const before = sessions.filter(s => s.date < ease.date);
   const pre = referenceSession(before);
   if (!pre) return null; // never trained before the break — nothing to ease
-  const after = sessions.filter(s => s.date >= ease.date); // newest first
+  if (!(finalSet(pre).weight > 0)) return null; // bodyweight: no load to ease
+  // Recovery-week sessions don't count as ramp steps.
+  const after = sessions.filter(s => s.date >= ease.date && !s.deload); // newest first
   if (after.length >= RAMP_SESSIONS) return null;
 
   // How rusty is THIS exercise? Count from its own last session, so a recent
@@ -142,7 +144,15 @@ export function getNextSessionWeight(setLogs, exercise, today, isDeload, ease) {
 // that's the most fatigue a working set is allowed before it counts as tough.
 const FATIGUE_GRACE = 2;
 
-export function getRepPrediction(session, setIdx, plannedWeight, { easing = false, repMin = 0, repMax = Infinity } = {}) {
+// Allowances scale with the unit: 2 reps is a lot, 2 seconds of a plank isn't.
+function grace(reps, timed) {
+  return timed ? Math.max(3, Math.round(reps * 0.12)) : FATIGUE_GRACE;
+}
+function miss(target, timed) {
+  return timed ? Math.max(2, Math.round(target * 0.1)) : 1;
+}
+
+export function getRepPrediction(session, setIdx, plannedWeight, { easing = false, repMin = 0, repMax = Infinity, timed = false } = {}) {
   if (!session?.sets?.length) return null;
   const sets = session.sets;
   const targetSetNum = setIdx + 1;
@@ -163,7 +173,7 @@ export function getRepPrediction(session, setIdx, plannedWeight, { easing = fals
     refWeight = last.weight;
   }
   if (!baseReps) return null;
-  const floor = Math.max(1, repMin - FATIGUE_GRACE);
+  const floor = Math.max(1, repMin - grace(repMin, timed));
 
   // Lighter load: at least the bottom of the range, at most the top.
   if (easing) return Math.max(Math.max(1, repMin), Math.min(Math.round(baseReps), isFinite(repMax) ? repMax : Infinity));
@@ -184,12 +194,13 @@ export function deriveFeedback(repsStr, repsTarget, isLastSet, predicted) {
   const done = parseInt(repsStr, 10);
   if (!done) return 'good';
   const { min, max } = parseRepRange(repsTarget);
+  const timed = isTimed(repsTarget);
   if (predicted != null) {
-    if (done < predicted - 1 || done < min - FATIGUE_GRACE) return 'hard';
-    if (isLastSet && (done >= predicted + 2 || (isFinite(max) && done >= max))) return 'easy';
+    if (done < predicted - miss(predicted, timed) || done < min - grace(min, timed)) return 'hard';
+    if (isLastSet && (done >= predicted + 2 * miss(predicted, timed) || (isFinite(max) && done >= max))) return 'easy';
     return 'good';
   }
-  if (done < min - FATIGUE_GRACE) return 'hard';
+  if (done < min - grace(min, timed)) return 'hard';
   if (isLastSet && isFinite(max) && done >= max) return 'easy';
   return 'good';
 }

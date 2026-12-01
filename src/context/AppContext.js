@@ -26,7 +26,7 @@ export const defaultState = {
     goals: [],
     equipment: [],
     workoutDaysPerWeek: 4,
-    restDays: ['Monday', 'Wednesday', 'Friday'],
+    restDays: ['Wednesday', 'Friday', 'Sunday'],
     jobType: 'desk',
   },
   generatedPlan: null,

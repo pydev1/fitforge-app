@@ -15,7 +15,7 @@ import {
 } from '../utils/progression';
 import { makeWorkoutExercise, getPlanForDate, getTravelSwapOptions } from '../utils/workoutGenerator';
 import { getActiveTrip } from '../utils/recovery';
-import { getDumbbellLadder, isTwoDumbbell, snapToLoad, nextLoadUp, nextLoadDown } from '../utils/equipment';
+import { getDumbbellLadder, isTwoDumbbell, snapToLoad } from '../utils/equipment';
 import { EXERCISES } from '../data/exerciseLibrary';
 import {
   parseRepRange, isTimed, sessionsFor, referenceSession, getRamp,
@@ -345,8 +345,8 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
 
       {workout.postureWarmup?.length > 0 && (
         <PostureBlock
-          title={mod.isTravel ? 'Warm-Up' : 'Posture Warm-Up'}
-          subtitle={mod.isTravel ? '5 min · gets sore legs and chest moving first' : '5 min · do this before you start'}
+          title={travelWorkout ? 'Warm-Up' : 'Posture Warm-Up'}
+          subtitle={travelWorkout ? '5 min · gets sore legs and chest moving first' : '5 min · do this before you start'}
           icon="body"
           iconColor={colors.info}
           items={workout.postureWarmup}
@@ -364,8 +364,8 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
           <View style={{ flex: 1 }}>
             <Text style={s.restartTitle}>{restart?.mode === 'travel' ? 'Welcome home' : 'Easing back in'}</Text>
             <Text style={s.restartSub}>
-              Loads set ~{Math.round((1 - (restart?.factor ?? 1)) * 100)}% lighter after {restart?.mode === 'travel' ? 'your trip' : `${restart?.weeksOff ?? 0} week${(restart?.weeksOff ?? 0) === 1 ? '' : 's'} off`}.
-              {' '}Hit these clean and they climb back fast.
+              Weights are eased for exercises you haven't done in a while{restart?.mode === 'travel' ? ' since your trip' : ''} —
+              {' '}they climb back to full over 3 sessions. Open an exercise to see its step.
             </Text>
           </View>
         </View>
@@ -451,8 +451,8 @@ function TodayTab({ workout, dayName, expandedId, setExpandedId, onComplete, com
 
       {workout.postureCooldown?.length > 0 && (
         <PostureBlock
-          title={mod.isTravel ? 'Cool-Down Stretches' : 'Posture Cooldown'}
-          subtitle={mod.isTravel ? '4 min · cuts next-day soreness' : '5 min · finish every session with this'}
+          title={travelWorkout ? 'Cool-Down Stretches' : 'Posture Cooldown'}
+          subtitle={travelWorkout ? '4 min · cuts next-day soreness' : '5 min · finish every session with this'}
           icon="leaf"
           iconColor={colors.success}
           items={workout.postureCooldown}
@@ -911,6 +911,8 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
   // Comeback ramp (after a restart or a trip): eased → halfway → full weight.
   const ramp = getRamp(setLogs, exercise, today, restart);
   const repSession = ramp?.repReference || lastSessionLogs;
+  // A recovery week was logged after this session (shown so the date isn't confusing).
+  const lastIsRecovery = !!lastSessionLogs && sessionsFor(setLogs, exercise.id, today)[0]?.date !== lastSessionLogs.date;
   const restartActive = !!ramp?.easing;
   const easePct = ramp ? Math.round((1 - ramp.weight / ramp.preWeight) * 100) : 0;
   const timed = isTimed(exercise.reps);
@@ -937,10 +939,17 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
       Alert.alert('Missing info', requiresWeight ? 'Enter weight and reps to log this set.' : 'Enter reps to log this set.');
       return;
     }
+    // Catch typos (an extra zero) before they skew every future suggestion.
+    if (w > 300 || r > (timed ? 600 : 100)) {
+      Alert.alert('Check that number', timed
+        ? 'Holds are logged in seconds — up to 600.'
+        : 'That looks like a typo — weight up to 300 kg and up to 100 reps per set.');
+      return;
+    }
     const isAmrap = idx === sets.length - 1;
     // Judge against the fatigue-aware per-set target at the weight actually
     // lifted — so a normal set-3 rep drop isn't misread as "hard".
-    const predicted = isBand ? null : getRepPrediction(repSession, idx, w > 0 ? w : null, { easing, repMin, repMax });
+    const predicted = isBand ? null : getRepPrediction(repSession, idx, w > 0 ? w : null, { easing, repMin, repMax, timed });
     const feedback = deriveFeedback(set.reps, exercise.reps, isAmrap, predicted);
     const logKey = `${today}:${exercise.id}:${idx + 1}`;
     dispatch({
@@ -988,7 +997,9 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
       {/* Last session history */}
       {lastSessionLogs && (
         <View style={sl.lastSession}>
-          <Text style={sl.lastSessionTitle}>Last session · {lastSessionLogs.date}{twoDb ? ' · kg per dumbbell' : ''}</Text>
+          <Text style={sl.lastSessionTitle}>
+            {lastIsRecovery ? 'Last full session' : 'Last session'} · {lastSessionLogs.date}{twoDb ? ' · kg per dumbbell' : ''}
+          </Text>
           <View style={sl.lastSessionRows}>
             {lastSessionLogs.sets.map(log => (
               <View key={log.setNumber} style={sl.lastSessionRow}>
@@ -1020,14 +1031,17 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
             {' '}Suggested weights eased ~40%. Keep it light and clean.
           </Text>
         </View>
-      ) : restartActive ? (
+      ) : ramp ? (
         <View style={sl.aiBanner}>
           <Ionicons name="refresh" size={13} color={colors.accentLight} />
           <Text style={sl.aiBannerText}>
             <Text style={sl.aiBannerStrong}>
-              {restart?.mode === 'travel' ? 'Back from your trip' : 'Back after a break'} · session {ramp.step} of {ramp.steps} — ~{easePct}% lighter.
+              {restart?.mode === 'travel' ? 'Back from your trip' : 'Back after a break'} · session {ramp.step} of {ramp.steps}
+              {ramp.easing ? ` — ~${easePct}% lighter.` : ' — back at full weight.'}
             </Text>
-            {ramp.step === 1 ? ' Next session goes up again — full weight by session 3.' : ' Full weight next session.'}
+            {ramp.easing
+              ? ' Builds back up each session that goes well.'
+              : ' Same reps as before your break; normal progress from here.'}
           </Text>
         </View>
       ) : aiLoading ? (
@@ -1082,7 +1096,7 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
         const isAmrap = !easing && idx === lastSetIdx;
         // Fatigue-aware rep target: last session's count for THIS set, adjusted
         // for today's load. Falls back to the range top when there's no history.
-        const predictedReps = isBand ? null : getRepPrediction(repSession, idx, suggestion, { easing, repMin, repMax });
+        const predictedReps = isBand ? null : getRepPrediction(repSession, idx, suggestion, { easing, repMin, repMax, timed });
         const repsPlaceholder = bandRepSuggestion != null
           ? `${bandRepSuggestion}${isAmrap ? '+' : ''}`
           : predictedReps != null
@@ -1116,6 +1130,7 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
             ) : (
               <View style={[sl.colWeight, { flexDirection: 'row', alignItems: 'center', gap: 3 }]}>
                 <TextInput
+                  testID={`set-weight-${idx}`}
                   style={sl.inputBox}
                   value={set.weight}
                   onChangeText={v => setField(idx, 'weight', v)}
@@ -1132,6 +1147,7 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
               <Text style={[sl.colReps, sl.savedVal]}>{set.reps}</Text>
             ) : (
               <TextInput
+                testID={`set-reps-${idx}`}
                 style={[sl.inputBox, sl.colReps]}
                 value={set.reps}
                 onChangeText={v => setField(idx, 'reps', v)}
@@ -1159,6 +1175,8 @@ function SetLogger({ exercise, accentColor, sets, onSetsChange, isDeload, onSetS
 
             {/* Save / Edit */}
             <TouchableOpacity
+              testID={`set-save-${idx}`}
+              accessibilityLabel={set.saved ? `Edit set ${idx + 1}` : `Save set ${idx + 1}`}
               style={[sl.colSave, sl.saveBtn, set.saved ? sl.editBtnSaved : { backgroundColor: accentColor }]}
               onPress={() => set.saved ? handleUnlock(idx) : handleSave(idx)}
             >

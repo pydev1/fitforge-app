@@ -57,11 +57,12 @@ function train(state, exerciseId, perform, { goal = 'lose_fat' } = {}) {
   const ref = ramp?.repReference || referenceSession(sessionsFor(logs, ex.id, date));
   const easing = !!ramp?.easing || mod.isDeload;
   const { min: repMin, max: repMax } = parseRepRange(ex.reps);
+  const timed = isTimed(ex.reps);
   const weight = getNextSessionWeight(logs, ex, date, mod.isDeload, loadEase);
   const w = weight ?? 10; // first session: user picks 10 kg
   const rows = [];
   for (let i = 0; i < ex.sets; i++) {
-    const target = getRepPrediction(ref, i, w, { easing, repMin, repMax });
+    const target = getRepPrediction(ref, i, w, { easing, repMin, repMax, timed });
     const shownMax = !easing && i === ex.sets - 1;
     const done = perform(i, target ?? parseRepRange(ex.reps).max, w);
     const fb = deriveFeedback(String(done), ex.reps, i === ex.sets - 1, target);
@@ -366,6 +367,218 @@ scenario('Every exercise in every split builds and progresses without errors', (
       }
     }));
   }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log('\nREGRESSIONS FROM CODE REVIEW');
+
+scenario('"Next cycle" tapped during a trip does not cancel the post-trip ease', () => {
+  let st = tripState();
+  setToday('2026-12-30'); st = dispatch(st, 'RESTART_PROGRAM', { date: today(), factor: 1, mode: 'cycle', weeksOff: 0 });
+  setToday('2027-01-13'); const e = getWeekContext(st, today()).loadEase;
+  note(`ease after trip: ${e?.mode} ${e?.factor}`); assert.equal(e.mode, 'travel');
+});
+
+scenario('A weekend away in the middle of a comeback does not stop the comeback', () => {
+  let st = tripState();
+  setToday('2027-01-13'); st = train(st, 'one_arm_row', steady).state; // ramp step 1
+  st = dispatch(st, 'SET_TRIP', { today: today(), trip: { start: '2027-01-15', end: '2027-01-17', kit: 'bodyweight', daysPerWeek: 2 } });
+  setToday('2027-01-19'); const r = train(st, 'one_arm_row', steady);
+  note(`after weekend trip: ${r.ramp ? 'ramp step ' + r.ramp.step : 'no ramp'} ${r.weight} kg`);
+  assert.equal(r.ramp?.step, 2);
+});
+
+scenario('Recovery-week sessions are not counted as comeback steps', () => {
+  setToday('2026-12-01');
+  let st = seedRow(freshState(), '2026-09-23');
+  st = dispatch(st, 'RESTART_PROGRAM', { date: '2026-12-01', weeksOff: 9, factor: 0.7, mode: 'auto' });
+  setToday('2026-12-02'); st = train(st, 'one_arm_row', steady).state;
+  st = dispatch(st, 'START_DELOAD', { start: '2026-12-03', reason: 'manual' });
+  setToday('2026-12-04'); st = train(st, 'one_arm_row', steady).state;
+  setToday('2026-12-06'); st = train(st, 'one_arm_row', steady).state;
+  setToday('2026-12-11'); const r = train(st, 'one_arm_row', steady);
+  note(`after deload: ramp step ${r.ramp?.step}, ${r.weight} kg`); assert.equal(r.ramp?.step, 2);
+});
+
+scenario('Bodyweight exercises are not "eased" after a restart (no load to ease)', () => {
+  setToday('2026-12-01');
+  let st = freshState();
+  [20, 18, 16].forEach((reps, i) => { st = dispatch(st, 'LOG_SET', { date: '2026-09-20', exerciseId: 'push_up', setNumber: i + 1, weight: 0, reps, feedback: 'good' }); });
+  st = dispatch(st, 'RESTART_PROGRAM', { date: '2026-12-01', weeksOff: 10, factor: 0.7, mode: 'auto' });
+  setToday('2026-12-02');
+  assert.equal(getRamp(st.progress.setLogs, makeWorkoutExercise('push_up'), today(), st.restart), null);
+});
+
+scenario('Planks: a couple of seconds short is fine; well short is tough', () => {
+  assert.equal(deriveFeedback('38', '30–45s', false, 40), 'good');
+  assert.equal(deriveFeedback('36', '30–45s', false, 40), 'good');
+  assert.equal(deriveFeedback('30', '30–45s', false, 40), 'hard');
+  assert.equal(deriveFeedback('48', '30–45s', true, 40), 'easy');
+  assert.equal(deriveFeedback('42', '30–45s', true, 40), 'good');
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log('\nNEGATIVE & EMPTY INPUT');
+
+scenario('Brand-new user: no history → no weight guess; rated against the range', () => {
+  setToday('2026-12-01');
+  const ex = makeWorkoutExercise('one_arm_row', 'lose_fat'); // 12–15
+  assert.equal(getNextSessionWeight([], ex, today(), false, null), null);
+  assert.equal(getRepPrediction(null, 0, 10), null);
+  assert.equal(deriveFeedback('10', ex.reps, false, null), 'good');
+  assert.equal(deriveFeedback('9', ex.reps, false, null), 'hard');
+  assert.equal(deriveFeedback('15', ex.reps, true, null), 'easy');
+});
+
+scenario('Garbage reps never crash the rating', () => {
+  for (const v of ['', '0', 'abc', '-3', undefined, null, '12abc']) {
+    const fb = deriveFeedback(v, '12–15', true, 12);
+    assert.ok(['easy', 'good', 'hard'].includes(fb), `${v} → ${fb}`);
+  }
+});
+
+scenario('Old saved data (before trips/deloads/themes existed) loads and works', () => {
+  setToday('2026-12-01');
+  const old = { isOnboarded: true, userProfile: PROFILE, generatedPlan: generateWorkoutPlan(PROFILE),
+    progress: { weight: [], waist: [], completedWorkouts: [{ date: '2026-09-01', type: 'push' }] }, restart: null };
+  const st = reducer(defaultState, { type: 'HYDRATE', payload: old });
+  assert.deepEqual([st.trips, st.deloads, st.travelSwaps, st.appearance, st.deloadMode], [[], [], {}, 'system', 'adaptive']);
+  const ctx = getWeekContext(st, today()); assert.ok(ctx.programWeek >= 1 && ctx.mod);
+  assert.ok(getPlanForDate(st, today()).workouts);
+  assert.equal(getDeloadSuggestion({ setLogs: st.progress.setLogs, today: today() }), null);
+});
+
+scenario('Missing pieces of state never crash the week/plan logic', () => {
+  setToday('2026-12-01');
+  const bare = { progress: {}, userProfile: {} };
+  const ctx = getWeekContext(bare, today());
+  assert.equal(ctx.programWeek, 1); assert.equal(ctx.loadEase, null);
+  assert.equal(getPlanForDate(bare, today()), null);
+});
+
+scenario('A swap to a band move is ignored if you didn\'t pack a band; double swaps can\'t duplicate', () => {
+  setToday('2026-12-05');
+  let st = dispatch(freshState(), 'SET_TRIP', { today: '2026-12-01', trip: { start: '2026-12-01', end: '2026-12-20', kit: 'bodyweight', daysPerWeek: 3 } });
+  st = dispatch(st, 'SET_TRAVEL_SWAP', { from: 'inverted_row', to: 'band_row' });
+  st = dispatch(st, 'SET_TRAVEL_SWAP', { from: 'bodyweight_squat', to: 'wall_sit' });
+  st = dispatch(st, 'SET_TRAVEL_SWAP', { from: 'reverse_lunge', to: 'wall_sit' });
+  const ids = getPlanForDate(st, today()).workouts.travel.exercises.map(e => e.id);
+  assert.ok(!ids.includes('band_row')); assert.equal(ids.filter(i => i === 'wall_sit').length, 1);
+  st = dispatch(st, 'SET_TRAVEL_SWAP', { from: 'bodyweight_squat', to: null });
+  assert.ok(getPlanForDate(st, today()).workouts.travel.exercises.some(e => e.id === 'bodyweight_squat'), 'switch back works');
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log('\nBOUNDARIES');
+
+scenario('Trip of exactly 7 days eases; 6 days doesn\'t', () => {
+  for (const [end, expect] of [['2026-12-07', 'travel'], ['2026-12-06', 'cycle']]) {
+    setToday('2026-11-30');
+    let st = seedRow(freshState({ restart: { date: '2026-11-01', factor: 1, mode: 'cycle' } }), '2026-11-29');
+    st = dispatch(st, 'SET_TRIP', { today: today(), trip: { start: '2026-12-01', end, kit: 'bodyweight' } });
+    setToday('2026-12-10'); assert.equal(getWeekContext(st, today()).loadEase.mode, expect, end);
+  }
+});
+
+scenario('Recovery week lasts exactly 7 days', () => {
+  const st = dispatch(freshState(), 'START_DELOAD', { start: '2026-12-01', reason: 'manual' });
+  setToday('2026-12-07'); assert.ok(getWeekContext(st, today()).mod.isDeload, 'day 7');
+  setToday('2026-12-08'); assert.ok(!getWeekContext(st, today()).mod.isDeload, 'day 8');
+});
+
+scenario('Ending a recovery week on the day it started removes it completely', () => {
+  setToday('2026-12-01');
+  let st = dispatch(freshState(), 'START_DELOAD', { start: today(), reason: 'manual' });
+  st = dispatch(st, 'END_DELOAD', today()); assert.equal(st.deloads.length, 0);
+});
+
+scenario('Recovery-week suggestion edges: 1 tough of 3, old tough sessions, snooze window', () => {
+  const S = (d, h) => Array.from({ length: 4 }, (_, i) => ({ date: d, exerciseId: 'x', setNumber: i + 1, feedback: i < h ? 'hard' : 'good' }));
+  setToday('2026-12-10');
+  const two = [...S('2026-12-04', 0), ...S('2026-12-06', 3), ...S('2026-12-08', 2)];
+  assert.equal(getDeloadSuggestion({ setLogs: [...S('2026-12-04', 0), ...S('2026-12-06', 0), ...S('2026-12-08', 3)], today: today() }), null);
+  assert.equal(getDeloadSuggestion({ setLogs: two, today: today() })?.reason, 'fatigue');
+  assert.equal(getDeloadSuggestion({ setLogs: two, deloadSnoozedOn: '2026-12-08', today: today() }), null);
+  assert.equal(getDeloadSuggestion({ setLogs: two, deloadSnoozedOn: '2026-12-07', today: today() })?.reason, 'fatigue');
+  setToday('2026-12-30'); assert.equal(getDeloadSuggestion({ setLogs: two, today: today() }), null, 'stale tough sessions');
+});
+
+scenario('Trip across New Year: paused days and programme week are right', () => {
+  setToday('2026-12-01');
+  let st = freshState({ restart: { date: '2026-12-01', factor: 1, mode: 'cycle' } });
+  st = dispatch(st, 'SET_TRIP', { today: today(), trip: { start: '2026-12-28', end: '2027-01-03', kit: 'bodyweight' } });
+  assert.equal(pausedDaysBetween(st.trips, '2026-12-01', '2027-01-10'), 7);
+  setToday('2027-01-10'); assert.equal(getWeekContext(st, today()).programWeek, 5); // 40 days − 7 paused = 33 → week 5
+});
+
+scenario('Weights stay on loadable rungs at the top and bottom of your dumbbell kit', () => {
+  setToday('2026-12-05');
+  const ex = makeWorkoutExercise('lateral_raise'); // two-dumbbell ladder
+  const mk = (w, fb) => [1, 2, 3].map(n => ({ date: '2026-12-03', exerciseId: 'lateral_raise', setNumber: n, weight: w, reps: 12, feedback: fb }));
+  assert.equal(getNextSessionWeight(mk(1, 'hard'), ex, today(), false, null), 1, 'floor');
+  const top = getNextSessionWeight(mk(999, 'easy'), ex, today(), false, null);
+  assert.ok(top < 999 && top > 5, `cap ${top}`);
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log('\nNEUTRAL (NOTHING SHOULD CHANGE)');
+
+scenario('12 weeks of on-target sessions: weight never drifts; the only nag is the 10-week easy-week reminder', () => {
+  setToday('2026-09-01');
+  let st = seedRow(freshState({ restart: { date: '2026-09-01', factor: 1, mode: 'cycle' } }), '2026-08-30');
+  const ws = new Set(); let firstNag = null;
+  for (let k = 0; k < 28; k++) { // 28 sessions × 3 days ≈ 12 weeks
+    const d = addDays('2026-09-01', k * 3); setToday(d);
+    const r = train(st, 'one_arm_row', steady); st = r.state; ws.add(r.weight);
+    const sug = getDeloadSuggestion({ setLogs: st.progress.setLogs, deloads: st.deloads, trips: st.trips, restart: st.restart, today: d });
+    if (sug && !firstNag) firstNag = `${d} (${sug.reason})`;
+  }
+  note(`weights seen: ${[...ws].join(', ')}; first suggestion: ${firstNag}`);
+  assert.equal(ws.size, 1); assert.match(firstNag || '', /long_block/);
+  const nagDay = firstNag.slice(0, 10);
+  assert.ok(daysBetweenLocalDateKeys('2026-09-01', nagDay) >= 70, `not before 10 weeks (${nagDay})`);
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+console.log('\nRANDOMISED STRESS (2,000 histories)');
+
+scenario('Invariants hold for random histories, breaks, trips and recovery weeks', () => {
+  let seed = 42; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const exIds = ['one_arm_row', 'lateral_raise', 'goblet_squat', 'push_up', 'plank', 'face_pull', 'incline_db_press'];
+  let checks = 0;
+  for (let n = 0; n < 2000; n++) {
+    const id = pick(exIds); const ex = makeWorkoutExercise(id, pick(['lose_fat', 'build_muscle', 'general_fitness']));
+    const logs = []; let d = '2026-06-01';
+    const sessions = 1 + Math.floor(rnd() * 6);
+    for (let k = 0; k < sessions; k++) {
+      d = addDays(d, 1 + Math.floor(rnd() * 30));
+      const w = /dumbbell/i.test(ex.equipment) ? pick([1, 3, 5, 7.75, 11.75, 16.75, 21.75]) : 0;
+      for (let sN = 1; sN <= 3; sN++) logs.push({ date: d, exerciseId: id, setNumber: sN, weight: w, reps: 5 + Math.floor(rnd() * 20), feedback: pick(['easy', 'good', 'hard']), ...(rnd() < 0.15 ? { deload: true } : {}) });
+    }
+    const t = addDays(d, 1 + Math.floor(rnd() * 90)); setToday(t);
+    const ease = rnd() < 0.5 ? { date: addDays(d, 1), factor: pick([0.5, 0.65, 0.7, 0.85, 0.91]), mode: pick(['auto', 'light', 'fresh', 'travel']), weeksOff: 5 } : null;
+    const isDeload = rnd() < 0.2;
+    const w = getNextSessionWeight(logs, ex, t, isDeload, ease);
+    const ramp = getRamp(logs, ex, t, ease);
+    const ref = ramp?.repReference || referenceSession(sessionsFor(logs, id, t));
+    const { min, max } = parseRepRange(ex.reps);
+    const easing = !!ramp?.easing || isDeload;
+    assert.ok(w == null || (Number.isFinite(w) && w >= 0), `weight ${w}`);
+    if (/dumbbell/i.test(ex.equipment) && w != null) assert.ok(w > 0, 'dumbbell weight > 0');
+    if (ramp) assert.ok(ramp.weight <= ramp.preWeight + 2.5 && ramp.step >= 1 && ramp.step <= 3, JSON.stringify(ramp));
+    for (let i = 0; i < 3; i++) {
+      const p = getRepPrediction(ref, i, w, { easing, repMin: min, repMax: max, timed: isTimed(ex.reps) });
+      if (p != null) {
+        assert.ok(Number.isInteger(p) && p >= 1, `target ${p}`);
+        if (easing && isFinite(max)) assert.ok(p <= max && p >= min, `easing target ${p} outside ${ex.reps}`);
+        assert.ok(['easy', 'good', 'hard'].includes(deriveFeedback(String(p), ex.reps, i === 2, p)));
+        assert.notEqual(deriveFeedback(String(p), ex.reps, i === 2, p), 'hard', 'hitting your target is never tough');
+      }
+      checks++;
+    }
+  }
+  note(`${checks} checks`);
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
